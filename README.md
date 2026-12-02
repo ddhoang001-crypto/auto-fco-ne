@@ -18,11 +18,21 @@ Công cụ Windows ghi lại vùng nhận diện và vị trí bấm trên cửa
 
 Ưu tiên vùng nhỏ, rõ chữ và ít hiệu ứng động.
 
+## Số phôi theo cấp đích
+
+Trong tab **Quy tắc phôi**, đặt số phôi từ 1 đến 5 cho từng cấp đích **+2 đến +13**. Có thể điền cùng một số cho cả bảng. Ví dụ, hàng **+7** áp dụng cho lượt nâng từ **+6 lên +7**.
+
+Khi ghi hoặc chụp lại một bước bấm vào ô nguyên liệu, đánh dấu **Chọn phôi**. Khi bật áp dụng bảng, chương trình đếm các bước đã đánh dấu và kiểm tra số lượng cho mọi cấp trong lượt chạy trước khi gửi thao tác chuột. Nếu thiếu hoặc thừa bước, nhật ký sẽ chỉ ra cấp cần chỉnh. Bảng kiểm tra các bước trong hồ sơ. Vị trí và thứ tự nguyên liệu vẫn lấy từ các bước đã ghi trên giao diện game.
+
+Hồ sơ cũ vẫn có thể dùng. Các công tắc mới mặc định tắt.
+
 ## Chạy
 
 Trong tab **Lượt chạy**, chọn **Thẻ hiện tại**, **Mức mục tiêu** và **Số lượt tối đa**. Chọn **Kiểm tra nhận diện** để thử khớp bước đầu mà không bấm chuột. Khi đã kiểm tra hồ sơ, chọn **Bắt đầu nâng cấp** và chuyển lại game sau khi công cụ thu nhỏ.
 
 Chương trình dừng khi đạt mục tiêu, hết lượt, nhận diện kết quả thất bại, mất cửa sổ game hoặc hết thời gian chờ một màn hình khớp. Nhấn **F8** để dừng. Nếu game tăng hai cấp vượt mức đích, nhật ký ghi mức thực tế và công cụ dừng sau kết quả đó.
+
+Bạn có thể bật **Âm báo kết quả** và **Lưu ảnh kết quả**. Ảnh thành công hoặc thất bại được lưu dưới dạng PNG trong `%LOCALAPPDATA%\FCUpgrade\results`. Nhật ký hiển thị đường dẫn của ảnh.
 
 Bản này cần hồ sơ được ghi từ giao diện của bạn. Chưa kèm mẫu hình ảnh FC Online. Phần xử lý đã được thử với màn hình mô phỏng. Thao tác chuột và chụp cửa sổ vẫn cần kiểm tra trên Windows với game đang mở.
 

@@ -22,6 +22,7 @@ from core import (
     single_instance,
     validate_profile,
 )
+from options import DEFAULT_MATERIAL_COUNT, DESTINATION_LEVELS, MAX_MATERIALS, read_options
 
 
 BACKGROUND = "#edf3f7"
@@ -34,6 +35,7 @@ BORDER = "#c8d7e2"
 COUNTDOWN_MS = 5000
 PROFILE_LIMIT = 24 * 1024 * 1024
 PROFILE_PATH = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "FCUpgrade" / "profile.json"
+MATERIAL_COUNTS = tuple(range(1, MAX_MATERIALS + 1))
 RESULT_LABELS = {
     "success": "Thành công +1 cấp",
     "success_jump": "Thành công +2 cấp (tùy chọn)",
@@ -69,11 +71,14 @@ def read_profile(path: Path) -> dict:
             not isinstance(step, dict) for step in settings["steps"]
         ):
             raise ValueError("Danh sách bước thao tác không hợp lệ.")
+        if any(type(step.get("uses_material", False)) is not bool for step in settings["steps"]):
+            raise ValueError("Phân loại bước chọn phôi trong hồ sơ không hợp lệ.")
         if any(
             settings.get(kind) is not None and not isinstance(settings[kind], dict)
             for kind in RESULT_LABELS
         ):
             raise ValueError("Mẫu kết quả trong hồ sơ không hợp lệ.")
+    read_options(profile)
     return profile
 
 
@@ -90,7 +95,7 @@ def write_profile(path: Path, profile: dict) -> None:
 class CalibrationDialog(tk.Toplevel):
     """Đánh dấu một vùng nhận diện và một điểm click trên ảnh chụp."""
 
-    def __init__(self, parent, screenshot, kind, label, on_save):
+    def __init__(self, parent, screenshot, kind, label, on_save, *, uses_material=False):
         super().__init__(parent)
         self.title("Hiệu chỉnh – " + (RESULT_LABELS.get(kind) or "Bước thao tác"))
         self.transient(parent)
@@ -101,6 +106,7 @@ class CalibrationDialog(tk.Toplevel):
         self.mode = tk.StringVar(value="guard")
         self.label = tk.StringVar(value=label)
         self.use_point = tk.BooleanVar(value=kind == "step")
+        self.uses_material = tk.BooleanVar(value=uses_material)
         self.box = None
         self.point = None
         self.drag_start = None
@@ -109,8 +115,11 @@ class CalibrationDialog(tk.Toplevel):
         options.pack(fill="x")
         if kind == "step":
             ttk.Label(options, text="Tên bước", style="Body.TLabel").pack(side="left")
-            entry = ttk.Entry(options, width=32, textvariable=self.label)
+            entry = ttk.Entry(options, width=26, textvariable=self.label)
             entry.pack(side="left", padx=(8, 16))
+            ttk.Checkbutton(options, text="Chọn phôi", variable=self.uses_material).pack(
+                side="left", padx=(0, 16)
+            )
         ttk.Radiobutton(options, text="Kéo vùng nhận diện", variable=self.mode, value="guard").pack(
             side="left", padx=(0, 12)
         )
@@ -242,6 +251,7 @@ class CalibrationDialog(tk.Toplevel):
             return
         if self.kind == "step":
             item["label"] = label
+            item["uses_material"] = self.uses_material.get()
         self.on_save(item)
         self.destroy()
 
@@ -263,6 +273,12 @@ class UpgradeApp:
         self.window_summary = tk.StringVar()
         self.result_summary = tk.StringVar()
         self.status = tk.StringVar(value="Sẵn sàng")
+        self.option_toggles = {
+            key: tk.BooleanVar(value=False)
+            for key in ("enforce_material_counts", "beep_on_result", "save_result_images")
+        }
+        self.material_counts = {str(level): tk.StringVar() for level in DESTINATION_LEVELS}
+        self.bulk_count = tk.StringVar(value=str(DEFAULT_MATERIAL_COUNT))
         self.running = False
         self.capturing = False
         self.closing = False
@@ -272,6 +288,7 @@ class UpgradeApp:
         self._style()
         self._layout()
         error = self._load_default()
+        self._load_options()
         self._refresh()
         if error:
             self._log(error)
@@ -319,10 +336,13 @@ class UpgradeApp:
         self.tabs = ttk.Notebook(self.root)
         self.tabs.pack(fill="both", expand=True, padx=18, pady=(14, 0))
         self.setup_tab = ttk.Frame(self.tabs, padding=14, style="Body.TFrame")
+        self.rules_tab = ttk.Frame(self.tabs, padding=14, style="Body.TFrame")
         self.run_tab = ttk.Frame(self.tabs, padding=14, style="Body.TFrame")
         self.tabs.add(self.setup_tab, text="Hiệu chỉnh")
+        self.tabs.add(self.rules_tab, text="Quy tắc phôi")
         self.tabs.add(self.run_tab, text="Lượt chạy")
         self._editor()
+        self._rules()
         self._controls()
 
         footer = ttk.Frame(self.root, style="Body.TFrame", padding=(20, 7))
@@ -391,6 +411,37 @@ class UpgradeApp:
             wraplength=720,
         ).pack(anchor="w", pady=(6, 0))
 
+    def _rules(self):
+        ttk.Checkbutton(
+            self.rules_tab, text="Áp dụng số phôi theo cấp đích",
+            variable=self.option_toggles["enforce_material_counts"], command=self._save_options,
+        ).pack(anchor="w")
+        ttk.Label(
+            self.rules_tab,
+            text="Khi bật quy tắc, số bước Chọn phôi trong Hiệu chỉnh phải bằng số phôi đã đặt. "
+                 "Ví dụ lượt nâng từ +6 lên +7 dùng quy tắc của +7.",
+            style="Muted.TLabel", wraplength=720,
+        ).pack(anchor="w", pady=(6, 15))
+
+        counts = ttk.Frame(self.rules_tab, style="Body.TFrame")
+        counts.pack(anchor="w")
+        for index, (level, value) in enumerate(self.material_counts.items()):
+            row, column = divmod(index, 6)
+            holder = ttk.Frame(counts, padding=(0, 0, 16, 12), style="Body.TFrame")
+            holder.grid(row=row, column=column, sticky="w")
+            ttk.Label(holder, text=f"Lên +{level}", style="Body.TLabel").pack(anchor="w", pady=(0, 3))
+            combo = ttk.Combobox(holder, textvariable=value, values=MATERIAL_COUNTS, width=5,
+                                 state="readonly")
+            combo.pack(anchor="w")
+            combo.bind("<<ComboboxSelected>>", lambda _: self._save_options())
+
+        bulk = ttk.Frame(self.rules_tab, style="Body.TFrame")
+        bulk.pack(anchor="w", pady=(5, 0))
+        ttk.Label(bulk, text="Số phôi mỗi lượt", style="Body.TLabel").pack(side="left")
+        ttk.Combobox(bulk, textvariable=self.bulk_count, values=MATERIAL_COUNTS, width=5,
+                     state="readonly").pack(side="left", padx=(8, 10))
+        ttk.Button(bulk, text="Điền cho mọi cấp", command=self._fill_material_counts).pack(side="left")
+
     def _controls(self):
         row = ttk.Frame(self.run_tab, style="Body.TFrame")
         row.pack(fill="x")
@@ -412,6 +463,15 @@ class UpgradeApp:
             style="Muted.TLabel",
             wraplength=720,
         ).pack(anchor="w", pady=(12, 10))
+        result_options = ttk.Frame(self.run_tab, style="Body.TFrame")
+        result_options.pack(fill="x", pady=(0, 10))
+        for key, caption in (
+            ("beep_on_result", "Âm báo kết quả"),
+            ("save_result_images", "Lưu ảnh kết quả"),
+        ):
+            ttk.Checkbutton(
+                result_options, text=caption, variable=self.option_toggles[key], command=self._save_options,
+            ).pack(side="left", padx=(0, 18))
         actions = ttk.Frame(self.run_tab, style="Body.TFrame")
         actions.pack(fill="x")
         self.check_button = ttk.Button(actions, text="Kiểm tra nhận diện", command=lambda: self._start_run(False))
@@ -440,10 +500,11 @@ class UpgradeApp:
         return self.profile["levels"].get(self.level.get(), {})
 
     def _has_settings(self):
-        return any(
+        has_calibration = any(
             item.get("steps") or any(item.get(kind) for kind in RESULT_LABELS)
             for item in self.profile["levels"].values()
         )
+        return has_calibration or read_options(self.profile) != read_options({})
 
     def _load_default(self):
         if PROFILE_PATH.exists():
@@ -459,7 +520,28 @@ class UpgradeApp:
         except (OSError, ValueError) as error:
             messagebox.showerror("Không lưu được hồ sơ", str(error), parent=self.root)
             return
-        self.status.set("Đã lưu hồ sơ hiệu chỉnh")
+        self.status.set("Đã lưu hồ sơ")
+
+    def _load_options(self):
+        options = read_options(self.profile)
+        for key, value in self.option_toggles.items():
+            value.set(options[key])
+        for level, value in self.material_counts.items():
+            value.set(str(options["material_counts"][level]))
+
+    def _save_options(self):
+        options = {key: value.get() for key, value in self.option_toggles.items()}
+        options["material_counts"] = {
+            level: int(value.get()) for level, value in self.material_counts.items()
+        }
+        self.profile["options"] = options
+        self._persist()
+
+    def _fill_material_counts(self):
+        count = self.bulk_count.get()
+        for value in self.material_counts.values():
+            value.set(count)
+        self._save_options()
 
     def _refresh(self, select=None):
         settings = self._settings()
@@ -471,7 +553,10 @@ class UpgradeApp:
         self.step_list.delete(0, tk.END)
         steps = settings.get("steps", [])
         for line, item in enumerate(steps, start=1):
-            self.step_list.insert(tk.END, f'{line:02d}    {item.get("label") or "Bước thao tác"}')
+            label = str(item.get("label") or "Bước thao tác")
+            if item.get("uses_material"):
+                label += "  ·  Chọn phôi"
+            self.step_list.insert(tk.END, f"{line:02d}    {label}")
         if select is not None and steps:
             index = min(select, len(steps) - 1)
             self.step_list.selection_set(index)
@@ -502,6 +587,7 @@ class UpgradeApp:
             messagebox.showerror("Không nhập được hồ sơ", str(error), parent=self.root)
             return
         self._persist()
+        self._load_options()
         self._refresh()
 
     def _export(self):
@@ -529,6 +615,7 @@ class UpgradeApp:
             return
         self.profile = empty_profile()
         self._persist()
+        self._load_options()
         self._refresh()
 
     def _copy_previous(self):
@@ -567,7 +654,8 @@ class UpgradeApp:
     def _edit_step(self):
         index = self._selection()
         if index is not None:
-            self._capture("step", index, self._settings()["steps"][index].get("label", ""))
+            step = self._settings()["steps"][index]
+            self._capture("step", index, step.get("label", ""), uses_material=step.get("uses_material", False))
 
     def _move_step(self, direction):
         if self.capturing:
@@ -599,7 +687,7 @@ class UpgradeApp:
             self._persist()
             self._refresh()
 
-    def _capture(self, kind, index=None, label=""):
+    def _capture(self, kind, index=None, label="", *, uses_material=False):
         if self.running or self.capturing or (kind == "success_jump" and int(self.level.get()) > 11):
             return
         self.capturing = True
@@ -645,7 +733,7 @@ class UpgradeApp:
                 self._refresh(index if index is not None else len(settings["steps"]) - 1)
 
             self.status.set("Đang hiệu chỉnh mẫu")
-            CalibrationDialog(self.root, screenshot, kind, label, save)
+            CalibrationDialog(self.root, screenshot, kind, label, save, uses_material=uses_material)
 
         self.root.after(COUNTDOWN_MS, capture)
 

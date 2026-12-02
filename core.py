@@ -6,12 +6,17 @@ import ctypes
 from contextlib import contextmanager
 from ctypes import wintypes
 from dataclasses import dataclass
+from datetime import datetime
 from io import BytesIO
 from math import sqrt
+import os
+from pathlib import Path
 import sys
 from time import monotonic
 
 from PIL import Image, ImageChops, ImageGrab
+
+from options import read_options
 
 MATCH_ERROR = 13
 STEP_TIMEOUT = 15.0
@@ -219,6 +224,7 @@ class Action:
     guard: Guard
     point: tuple[int, int] | None = None
     label: str = ""
+    uses_material: bool = False
 
 
 @dataclass(frozen=True)
@@ -258,7 +264,15 @@ def decode_action(raw, size, name, required_point=False):
             raise RuntimeError(f"{name}: chưa chọn vị trí bấm hợp lệ.")
         point = tuple(point)
     label = raw.get("label")
-    return Action(decode_guard(raw.get("guard"), size, name), point, label.strip() if isinstance(label, str) else "")
+    uses_material = raw.get("uses_material", False)
+    if type(uses_material) is not bool:
+        raise RuntimeError(f"Dấu bước chọn phôi trong «{name}» không hợp lệ.")
+    return Action(
+        decode_guard(raw.get("guard"), size, name),
+        point,
+        label.strip() if isinstance(label, str) else "",
+        uses_material,
+    )
 
 
 def profile_window(profile):
@@ -285,6 +299,7 @@ def validate_profile(profile, start, target):
     if type(start) is not int or type(target) is not int or not 1 <= start < target <= 13:
         raise RuntimeError("Chọn cấp bắt đầu nhỏ hơn cấp đích, trong khoảng +1 đến +13.")
     window = profile_window(profile)
+    options = read_options(profile)
     size = window["size"]
     levels = {}
     for number in range(start, target):
@@ -293,6 +308,15 @@ def validate_profile(profile, start, target):
             decode_action(step, size, f"+{number} bước {index}", required_point=True)
             for index, step in enumerate(raw["steps"], 1)
         )
+        if options["enforce_material_counts"]:
+            destination = number + 1
+            expected_count = options["material_counts"][str(destination)]
+            actual_count = sum(step.uses_material for step in steps)
+            if actual_count != expected_count:
+                raise RuntimeError(
+                    f"+{number} lên +{destination} có {actual_count} bước chọn phôi. "
+                    f"Hồ sơ yêu cầu đủ {expected_count} bước."
+                )
         success = decode_action(raw.get("success"), size, f"thành công +{number + 1}")
         failure = decode_action(raw.get("failure"), size, f"thất bại ở +{number}")
         jump = None
@@ -339,7 +363,7 @@ def wait_for_action(screen, window, choices, duration, stop_event, timeout_messa
         if matches:
             name, action = matches[0]
             if previous == name:
-                return name, action
+                return name, action, frame
             previous = name
         else:
             previous = None
@@ -372,10 +396,37 @@ def check_first_step(profile, start, stop_event, on_status):
     on_status(f"Đã nhận diện bước đầu của thẻ +{start}. Chế độ kiểm tra chưa gửi thao tác bấm.")
 
 
+def report_result(options, frame, current, result, on_status):
+    if options["save_result_images"]:
+        try:
+            local_data = os.environ.get("LOCALAPPDATA")
+            if not local_data:
+                raise OSError("Thiếu thư mục LOCALAPPDATA của Windows.")
+            directory = Path(local_data) / "FCUpgrade" / "results"
+            directory.mkdir(parents=True, exist_ok=True)
+            timestamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+            outcome = "that-bai" if result == "failure" else f"len-{result}"
+            path = directory / f"{timestamp}-tu-{current}-{outcome}.png"
+            frame.save(path, format="PNG")
+            on_status(f"Đã lưu ảnh tại {path}")
+        except OSError as error:
+            on_status(f"Không lưu được ảnh. {error}")
+
+    if options["beep_on_result"]:
+        try:
+            import winsound
+
+            sound = "SystemExclamation" if result == "failure" else "SystemAsterisk"
+            winsound.PlaySound(sound, winsound.SND_ALIAS | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+        except (ImportError, RuntimeError):
+            on_status("Windows không phát được âm báo.")
+
+
 def run_profile(profile, start, target, max_attempts, stop_event, on_status):
     if type(max_attempts) is not int or not 1 <= max_attempts <= 12:
         raise RuntimeError("Số lần thử phải từ 1 đến 12.")
     expected, levels = validate_profile(profile, start, target)
+    options = read_options(profile)
     screen = WindowsScreen()
     window = match_window(screen, expected)
     current = start
@@ -395,10 +446,11 @@ def run_profile(profile, start, target, max_attempts, stop_event, on_status):
         if level.success_jump:
             results.append((current + 2, level.success_jump))
         on_status("Đã gửi lượt nâng cấp. Đang chờ kết quả.")
-        result, action = wait_for_action(
+        result, action, frame = wait_for_action(
             screen, window, results, RESULT_TIMEOUT, stop_event,
             "Chưa xác định được kết quả. Hãy kiểm tra cấp thẻ trong game trước khi chạy lại.",
         )
+        report_result(options, frame, current, result, on_status)
         if result == "failure":
             raise RuntimeError("Nâng cấp thất bại. Hãy kiểm tra cấp thẻ trong game trước khi chạy lại.")
         current = result
