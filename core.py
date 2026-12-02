@@ -16,7 +16,7 @@ from time import monotonic
 
 from PIL import Image, ImageChops, ImageGrab
 
-from options import read_options
+from options import MAX_ATTEMPTS, read_options
 
 MATCH_ERROR = 13
 STEP_TIMEOUT = 15.0
@@ -295,14 +295,22 @@ def raw_level(profile, number):
     return raw
 
 
+def lowest_level(options, start):
+    """Lowest level that must be calibrated: continuous mode may drop below start."""
+    if options["continue_on_failure"]:
+        return min(start, options["floor_level"])
+    return start
+
+
 def validate_profile(profile, start, target):
     if type(start) is not int or type(target) is not int or not 1 <= start < target <= 13:
         raise RuntimeError("Chọn cấp bắt đầu nhỏ hơn cấp đích, trong khoảng +1 đến +13.")
     window = profile_window(profile)
     options = read_options(profile)
+    continuous = options["continue_on_failure"]
     size = window["size"]
     levels = {}
-    for number in range(start, target):
+    for number in range(lowest_level(options, start), target):
         raw = raw_level(profile, number)
         steps = tuple(
             decode_action(step, size, f"+{number} bước {index}", required_point=True)
@@ -318,7 +326,9 @@ def validate_profile(profile, start, target):
                     f"Hồ sơ yêu cầu đủ {expected_count} bước."
                 )
         success = decode_action(raw.get("success"), size, f"thành công +{number + 1}")
-        failure = decode_action(raw.get("failure"), size, f"thất bại ở +{number}")
+        failure = decode_action(
+            raw.get("failure"), size, f"thất bại ở +{number}", required_point=continuous
+        )
         jump = None
         if number <= 11 and raw.get("success_jump") is not None:
             jump = decode_action(raw["success_jump"], size, f"thành công +{number + 2}")
@@ -332,6 +342,15 @@ def validate_profile(profile, start, target):
                         f"+{number}: hai ảnh kết quả quá giống nhau. Chọn phần chữ hoặc cấp thẻ khác nhau."
                     )
         levels[number] = Level(steps, success, failure, jump)
+    if continuous:
+        firsts = sorted((number, level.steps[0].guard) for number, level in levels.items())
+        for index, (number, guard) in enumerate(firsts):
+            for other_number, other in firsts[index + 1:]:
+                if guard.box == other.box and guard.distance(other.image) <= 2 * MATCH_ERROR:
+                    raise RuntimeError(
+                        f"Bước đầu của +{number} và +{other_number} quá giống nhau nên không đọc được cấp "
+                        "sau khi thất bại. Khoanh vùng có hiển thị cấp thẻ ở bước đầu mỗi cấp."
+                    )
     return window, levels
 
 
@@ -350,7 +369,10 @@ def abort_if_stopped(screen, stop_event):
         raise UserStopped("Đã dừng.")
 
 
-def wait_for_action(screen, window, choices, duration, stop_event, timeout_message):
+def wait_for_action(
+    screen, window, choices, duration, stop_event, timeout_message,
+    ambiguous_message="Hai mẫu kết quả cùng khớp. Hãy ghi lại vùng kết quả rõ hơn.",
+):
     deadline = monotonic() + duration
     previous = None
     while monotonic() <= deadline:
@@ -359,7 +381,7 @@ def wait_for_action(screen, window, choices, duration, stop_event, timeout_messa
         frame = screen.snapshot(window)
         matches = [(name, action) for name, action in choices if action.guard.matches(frame)]
         if len(matches) > 1:
-            raise RuntimeError("Hai mẫu kết quả cùng khớp. Hãy ghi lại vùng kết quả rõ hơn.")
+            raise RuntimeError(ambiguous_message)
         if matches:
             name, action = matches[0]
             if previous == name:
@@ -369,6 +391,28 @@ def wait_for_action(screen, window, choices, duration, stop_event, timeout_messa
             previous = None
         stop_event.wait(POLL_INTERVAL)
     raise RuntimeError(timeout_message)
+
+
+def wait_until_gone(screen, window, action, stop_event, duration=STEP_TIMEOUT):
+    deadline = monotonic() + duration
+    while monotonic() <= deadline:
+        abort_if_stopped(screen, stop_event)
+        if not action.guard.matches(screen.snapshot(window)):
+            return
+        stop_event.wait(POLL_INTERVAL)
+    raise RuntimeError("Thông báo kết quả chưa đóng. Kiểm tra lại điểm bấm đóng thông báo.")
+
+
+def detect_level(screen, window, levels, stop_event, floor):
+    """Read the card level by matching the first calibrated step of every level."""
+    choices = [(number, level.steps[0]) for number, level in sorted(levels.items())]
+    number, _, _ = wait_for_action(
+        screen, window, choices, STEP_TIMEOUT, stop_event,
+        f"Không nhận ra cấp thẻ sau khi thất bại. Thẻ có thể đã tụt dưới +{floor} "
+        "hoặc màn hình nâng cấp chưa mở lại.",
+        "Nhiều cấp cùng khớp khi đọc lại cấp thẻ. Hãy chụp lại bước đầu có hiển thị cấp thẻ.",
+    )
+    return number
 
 
 def click_after_check(screen, window, action, stop_event, other_choices=()):
@@ -423,45 +467,74 @@ def report_result(options, frame, current, result, on_status):
 
 
 def run_profile(profile, start, target, max_attempts, stop_event, on_status):
-    if type(max_attempts) is not int or not 1 <= max_attempts <= 12:
-        raise RuntimeError("Số lần thử phải từ 1 đến 12.")
+    if type(max_attempts) is not int or not 1 <= max_attempts <= MAX_ATTEMPTS:
+        raise RuntimeError(f"Số lần thử phải từ 1 đến {MAX_ATTEMPTS}.")
     expected, levels = validate_profile(profile, start, target)
     options = read_options(profile)
+    continuous = options["continue_on_failure"]
+    floor = lowest_level(options, start)
     screen = WindowsScreen()
     window = match_window(screen, expected)
     current = start
-    for attempt in range(1, max_attempts + 1):
-        level = levels[current]
-        on_status(f"Lượt {attempt}/{max_attempts} · Thẻ +{current}")
-        for index, step in enumerate(level.steps, 1):
-            name = step.label or f"Bước {index}"
-            on_status(f"Đang chờ nhận diện · {name}")
-            wait_for_action(
-                screen, window, [(index, step)], STEP_TIMEOUT, stop_event,
-                f"+{current} · Không nhận diện được «{name}». Kiểm tra lại màn hình và hồ sơ.",
-            )
-            click_after_check(screen, window, step, stop_event)
+    stats = {"success": 0, "failure": 0, "highest": start}
 
-        results = [(current + 1, level.success), ("failure", level.failure)]
-        if level.success_jump:
-            results.append((current + 2, level.success_jump))
-        on_status("Đã gửi lượt nâng cấp. Đang chờ kết quả.")
-        result, action, frame = wait_for_action(
-            screen, window, results, RESULT_TIMEOUT, stop_event,
-            "Chưa xác định được kết quả. Hãy kiểm tra cấp thẻ trong game trước khi chạy lại.",
+    def summary():
+        on_status(
+            f"Tổng kết: {stats['success']} thành công · {stats['failure']} thất bại · "
+            f"cao nhất +{stats['highest']} · hiện tại +{current}."
         )
-        report_result(options, frame, current, result, on_status)
-        if result == "failure":
-            raise RuntimeError("Nâng cấp thất bại. Hãy kiểm tra cấp thẻ trong game trước khi chạy lại.")
-        current = result
-        on_status(f"Đã nhận diện thẻ +{current}.")
-        if current >= target:
-            if current > target:
-                on_status(f"Game tăng hai cấp, vượt mục tiêu +{target}.")
-            return
-        if attempt == max_attempts:
-            break
-        if action.point is not None:
+
+    try:
+        for attempt in range(1, max_attempts + 1):
+            level = levels[current]
+            on_status(f"Lượt {attempt}/{max_attempts} · Thẻ +{current}")
+            for index, step in enumerate(level.steps, 1):
+                name = step.label or f"Bước {index}"
+                on_status(f"Đang chờ nhận diện · {name}")
+                wait_for_action(
+                    screen, window, [(index, step)], STEP_TIMEOUT, stop_event,
+                    f"+{current} · Không nhận diện được «{name}». Kiểm tra lại màn hình và hồ sơ.",
+                )
+                click_after_check(screen, window, step, stop_event)
+
+            results = [(current + 1, level.success), ("failure", level.failure)]
+            if level.success_jump:
+                results.append((current + 2, level.success_jump))
+            on_status("Đã gửi lượt nâng cấp. Đang chờ kết quả.")
+            result, action, frame = wait_for_action(
+                screen, window, results, RESULT_TIMEOUT, stop_event,
+                "Chưa xác định được kết quả. Hãy kiểm tra cấp thẻ trong game trước khi chạy lại.",
+            )
+            report_result(options, frame, current, result, on_status)
             other_results = [(name, other) for name, other in results if name != result]
-            click_after_check(screen, window, action, stop_event, other_results)
-    on_status(f"Đã hết số lần thử. Cấp cuối cùng nhận diện được là +{current}.")
+
+            if result == "failure":
+                stats["failure"] += 1
+                if not continuous:
+                    raise RuntimeError(
+                        "Nâng cấp thất bại. Hãy kiểm tra cấp thẻ trong game trước khi chạy lại."
+                    )
+                on_status(f"Thất bại ở +{current}. Đang đóng thông báo và đọc lại cấp thẻ.")
+                click_after_check(screen, window, action, stop_event, other_results)
+                wait_until_gone(screen, window, action, stop_event)
+                current = detect_level(screen, window, levels, stop_event, floor)
+                on_status(f"Thẻ hiện ở +{current}.")
+                continue
+
+            stats["success"] += 1
+            current = result
+            stats["highest"] = max(stats["highest"], current)
+            on_status(f"Đã nhận diện thẻ +{current}.")
+            if current >= target:
+                if current > target:
+                    on_status(f"Game tăng hai cấp, vượt mục tiêu +{target}.")
+                on_status(f"Đã đạt mục tiêu +{target}.")
+                return
+            if attempt == max_attempts:
+                break
+            if action.point is not None:
+                click_after_check(screen, window, action, stop_event, other_results)
+        on_status(f"Đã hết số lần thử. Cấp cuối cùng nhận diện được là +{current}.")
+    finally:
+        if stats["success"] or stats["failure"]:
+            summary()

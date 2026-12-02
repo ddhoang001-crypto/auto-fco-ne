@@ -22,7 +22,14 @@ from core import (
     single_instance,
     validate_profile,
 )
-from options import DEFAULT_MATERIAL_COUNT, DESTINATION_LEVELS, MAX_MATERIALS, read_options
+from options import (
+    DEFAULT_MATERIAL_COUNT,
+    DESTINATION_LEVELS,
+    FLAG_KEYS,
+    MAX_ATTEMPTS,
+    MAX_MATERIALS,
+    read_options,
+)
 
 
 BACKGROUND = "#edf3f7"
@@ -126,9 +133,8 @@ class CalibrationDialog(tk.Toplevel):
         self.point_button = ttk.Radiobutton(
             options, text="Chọn điểm click", variable=self.mode, value="point"
         )
-        if kind != "failure":
-            self.point_button.pack(side="left")
-        if kind in ("success", "success_jump"):
+        self.point_button.pack(side="left")
+        if kind in ("success", "success_jump", "failure"):
             ttk.Checkbutton(
                 options,
                 text="Click để đóng kết quả",
@@ -139,7 +145,8 @@ class CalibrationDialog(tk.Toplevel):
             "step": "Khoanh vùng chữ hoặc nút xác định màn hình cần thấy trước khi click.",
             "success": "Khoanh vùng chứa cả dấu hiệu thành công và cấp thẻ mới.",
             "success_jump": "Khoanh vùng chứa dấu hiệu thành công và cấp thẻ tăng hai mức.",
-            "failure": "Khoanh vùng thông báo thất bại. Tiến trình sẽ dừng tại màn hình này.",
+            "failure": "Khoanh vùng thông báo thất bại. Bật «Click để đóng kết quả» và chọn nút đóng "
+                       "nếu muốn chế độ đập liên tục tiếp tục sau khi thất bại.",
         }[kind]
         ttk.Label(self, text=hint, style="Body.TLabel").pack(anchor="w", padx=14, pady=(0, 8))
 
@@ -269,14 +276,12 @@ class UpgradeApp:
         self.level = tk.StringVar(value="1")
         self.start = tk.StringVar(value="1")
         self.target = tk.StringVar(value="13")
-        self.max_attempts = tk.StringVar(value="12")
+        self.max_attempts = tk.StringVar(value="50")
         self.window_summary = tk.StringVar()
         self.result_summary = tk.StringVar()
         self.status = tk.StringVar(value="Sẵn sàng")
-        self.option_toggles = {
-            key: tk.BooleanVar(value=False)
-            for key in ("enforce_material_counts", "beep_on_result", "save_result_images")
-        }
+        self.option_toggles = {key: tk.BooleanVar(value=False) for key in FLAG_KEYS}
+        self.floor_level = tk.StringVar(value="1")
         self.material_counts = {str(level): tk.StringVar() for level in DESTINATION_LEVELS}
         self.bulk_count = tk.StringVar(value=str(DEFAULT_MATERIAL_COUNT))
         self.running = False
@@ -448,21 +453,38 @@ class UpgradeApp:
         for caption, variable, top in (
             ("Thẻ hiện tại", self.start, 13),
             ("Mức mục tiêu", self.target, 13),
-            ("Số lượt tối đa", self.max_attempts, 12),
         ):
             holder = ttk.Frame(row, style="Body.TFrame", padding=(0, 0, 20, 0))
             holder.pack(side="left")
             ttk.Label(holder, text=caption, style="Body.TLabel").pack(anchor="w", pady=(0, 4))
             ttk.Combobox(holder, textvariable=variable, values=list(range(1, top + 1)), width=7,
                          state="readonly").pack(anchor="w")
+        holder = ttk.Frame(row, style="Body.TFrame", padding=(0, 0, 20, 0))
+        holder.pack(side="left")
+        ttk.Label(holder, text="Số lượt tối đa", style="Body.TLabel").pack(anchor="w", pady=(0, 4))
+        ttk.Spinbox(holder, textvariable=self.max_attempts, from_=1, to=MAX_ATTEMPTS, width=7).pack(anchor="w")
+
+        continuous = ttk.Frame(self.run_tab, style="Body.TFrame")
+        continuous.pack(fill="x", pady=(12, 0))
+        ttk.Checkbutton(
+            continuous, text="Đập liên tục (thất bại vẫn tiếp tục)",
+            variable=self.option_toggles["continue_on_failure"], command=self._save_options,
+        ).pack(side="left")
+        ttk.Label(continuous, text="Dừng nếu tụt dưới", style="Body.TLabel").pack(side="left", padx=(18, 6))
+        floor_combo = ttk.Combobox(continuous, textvariable=self.floor_level, values=list(range(1, 13)),
+                                   width=4, state="readonly")
+        floor_combo.pack(side="left")
+        floor_combo.bind("<<ComboboxSelected>>", lambda _: self._save_options())
 
         ttk.Label(
             self.run_tab,
             text="Chọn cấp của thẻ đang mở. Khi cửa sổ thu nhỏ, chuyển sang FC Online trong 5 giây. "
-                 "Lượt chạy dừng khi nhận diện thất bại.",
+                 "Khi tắt Đập liên tục, lượt chạy dừng ở lần thất bại đầu tiên. Khi bật, công cụ đóng "
+                 "thông báo thất bại, đọc lại cấp thẻ và nâng tiếp; cần hiệu chỉnh mọi cấp từ mức "
+                 "«Dừng nếu tụt dưới» đến ngay dưới mục tiêu.",
             style="Muted.TLabel",
             wraplength=720,
-        ).pack(anchor="w", pady=(12, 10))
+        ).pack(anchor="w", pady=(10, 10))
         result_options = ttk.Frame(self.run_tab, style="Body.TFrame")
         result_options.pack(fill="x", pady=(0, 10))
         for key, caption in (
@@ -526,11 +548,13 @@ class UpgradeApp:
         options = read_options(self.profile)
         for key, value in self.option_toggles.items():
             value.set(options[key])
+        self.floor_level.set(str(options["floor_level"]))
         for level, value in self.material_counts.items():
             value.set(str(options["material_counts"][level]))
 
     def _save_options(self):
         options = {key: value.get() for key, value in self.option_toggles.items()}
+        options["floor_level"] = int(self.floor_level.get())
         options["material_counts"] = {
             level: int(value.get()) for level, value in self.material_counts.items()
         }
@@ -747,7 +771,14 @@ class UpgradeApp:
     def _start_run(self, real_run):
         if self.running or self.capturing:
             return
-        start, target, max_attempts = int(self.start.get()), int(self.target.get()), int(self.max_attempts.get())
+        start, target = int(self.start.get()), int(self.target.get())
+        try:
+            max_attempts = int(self.max_attempts.get())
+        except ValueError:
+            max_attempts = 0
+        if not 1 <= max_attempts <= MAX_ATTEMPTS:
+            self._log(f"Số lượt tối đa phải là số từ 1 đến {MAX_ATTEMPTS}.")
+            return
         if start == 13:
             self._log("Thẻ đã ở mức +13.")
             return

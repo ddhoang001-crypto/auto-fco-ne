@@ -28,11 +28,22 @@ Hồ sơ cũ vẫn có thể dùng. Các công tắc mới mặc định tắt.
 
 ## Chạy
 
-Trong tab **Lượt chạy**, chọn **Thẻ hiện tại**, **Mức mục tiêu** và **Số lượt tối đa**. Chọn **Kiểm tra nhận diện** để thử khớp bước đầu mà không bấm chuột. Khi đã kiểm tra hồ sơ, chọn **Bắt đầu nâng cấp** và chuyển lại game sau khi công cụ thu nhỏ.
+Trong tab **Lượt chạy**, chọn **Thẻ hiện tại**, **Mức mục tiêu** và **Số lượt tối đa** (1–999). Chọn **Kiểm tra nhận diện** để thử khớp bước đầu mà không bấm chuột. Khi đã kiểm tra hồ sơ, chọn **Bắt đầu nâng cấp** và chuyển lại game sau khi công cụ thu nhỏ.
 
-Chương trình dừng khi đạt mục tiêu, hết lượt, nhận diện kết quả thất bại, mất cửa sổ game hoặc hết thời gian chờ một màn hình khớp. Nhấn **F8** để dừng. Nếu game tăng hai cấp vượt mức đích, nhật ký ghi mức thực tế và công cụ dừng sau kết quả đó.
+Chương trình dừng khi đạt mục tiêu, hết lượt, nhận diện kết quả thất bại (khi tắt Đập liên tục), mất cửa sổ game hoặc hết thời gian chờ một màn hình khớp. Nhấn **F8** để dừng. Nếu game tăng hai cấp vượt mức đích, nhật ký ghi mức thực tế và công cụ dừng sau kết quả đó. Cuối lượt chạy, nhật ký ghi tổng số lần thành công, thất bại và cấp cao nhất đạt được.
 
 Bạn có thể bật **Âm báo kết quả** và **Lưu ảnh kết quả**. Ảnh thành công hoặc thất bại được lưu dưới dạng PNG trong `%LOCALAPPDATA%\FCUpgrade\results`. Nhật ký hiển thị đường dẫn của ảnh.
+
+## Đập liên tục
+
+Bật **Đập liên tục** để công cụ không dừng khi thất bại. Sau mỗi lần thất bại, công cụ bấm đóng thông báo, chờ thông báo biến mất, đọc lại cấp thẻ rồi nâng tiếp từ cấp đó cho đến khi đạt mục tiêu hoặc hết số lượt.
+
+1. Chọn **Dừng nếu tụt dưới**, ví dụ +5. Cần hiệu chỉnh đủ mọi cấp từ mức này đến ngay dưới mục tiêu (ví dụ +5 đến +7 khi mục tiêu là +8).
+2. Ở mỗi cấp, chụp lại mẫu **Thất bại**, bật **Click để đóng kết quả** và chọn nút đóng thông báo.
+3. Công cụ đọc cấp thẻ bằng **bước đầu** của từng cấp, nên vùng nhận diện bước đầu phải chứa con số cấp thẻ và khác nhau giữa các cấp. Nếu hai cấp giống nhau, chương trình báo lỗi trước khi bấm.
+4. Nếu thẻ tụt dưới mức đã chọn, không cấp nào khớp và công cụ dừng.
+
+> Lưu ý: tự động hóa thao tác có thể vi phạm điều khoản của game. Tự cân nhắc rủi ro tài khoản và theo dõi số BP/phôi tiêu hao.
 
 Bản này cần hồ sơ được ghi từ giao diện của bạn. Chưa kèm mẫu hình ảnh FC Online. Phần xử lý đã được thử với màn hình mô phỏng. Thao tác chuột và chụp cửa sổ vẫn cần kiểm tra trên Windows với game đang mở.
 
